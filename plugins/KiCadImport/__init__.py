@@ -7,6 +7,7 @@ from __future__ import annotations
 import gzip
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -59,6 +60,29 @@ def find_in_zip(root: zipfile.Path, suffix: str) -> zipfile.Path | None:
     while stack:
         node = stack.pop()
         if node.name.endswith(suffix):
+            return node
+        if node.is_dir():
+            # Reversed so pop() visits children in archive order.
+            stack.extend(reversed(list(node.iterdir())))
+    return None
+
+
+# UltraLibrarian names its KiCad export directory after the KiCad generation it was
+# created for, e.g. "KiCAD", "KiCADv6" or "KiCADv7". Matching the name by pattern keeps
+# versioned archives from falling through to the Snapeda default.
+KICAD_DIR_PATTERN = re.compile(r"kicad(?:v\d+)?", re.IGNORECASE)
+
+
+def find_ultra_librarian_dir(root: zipfile.Path) -> zipfile.Path | None:
+    """
+    Search under `root` for the UltraLibrarian KiCad export directory.
+
+    Returns a zipfile.Path if found, otherwise None.
+    """
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.is_dir() and KICAD_DIR_PATTERN.fullmatch(node.name):
             return node
         if node.is_dir():
             # Reversed so pop() visits children in archive order.
@@ -184,8 +208,8 @@ class LibImporter:
             return REMOTE_TYPES.Samacsys, files
 
         # Check for UltraLibrarian format
-        kicad_dir = find_in_zip(root_path, "KiCAD")
-        if kicad_dir and kicad_dir.is_dir():
+        kicad_dir = find_ultra_librarian_dir(root_path)
+        if kicad_dir is not None:
             logger.info("Identified as UltraLibrarian format")
             files["symbol"] = find_in_zip(kicad_dir, ".kicad_sym") or find_in_zip(kicad_dir, ".lib")
             files["dcm"] = find_in_zip(kicad_dir, ".dcm")
