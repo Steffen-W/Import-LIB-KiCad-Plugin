@@ -11,7 +11,7 @@ import pytest
 from kiutils.symbol import SymbolLib
 
 from plugins import KiCadImport
-from plugins.KiCadImport import LibImporter, find_in_zip
+from plugins.KiCadImport import LibImporter, find_all_in_zip, find_in_zip
 from plugins.KiCadImport.footprint_model_parser import FootprintModelParser
 
 SYMBOL_LIB = """(kicad_symbol_lib (version 20211014) (generator test)
@@ -108,6 +108,97 @@ def test_import_names_footprint_by_content(importer: LibImporter, make_zip: Make
     pretty = importer.DEST_PATH / "Snapeda.pretty"
     assert [p.name for p in pretty.iterdir()] == ["_CON.kicad_mod"]
     assert '"Snapeda:_CON"' in (importer.DEST_PATH / "Snapeda.kicad_sym").read_text()
+
+
+def test_find_all_in_zip_returns_matches_in_archive_order(tmp_path: Path) -> None:
+    path = tmp_path / "all.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("a/one.kicad_mod", "")
+        zf.writestr("b/two.kicad_mod", "")
+        zf.writestr("c/three.kicad_sym", "")
+    with zipfile.ZipFile(path) as zf:
+        matches = find_all_in_zip(zipfile.Path(zf), ".kicad_mod")
+        assert [m.at for m in matches] == ["a/one.kicad_mod", "b/two.kicad_mod"]
+        assert find_all_in_zip(zipfile.Path(zf), ".wrl") == []
+
+
+def test_imports_all_footprints_and_references_matching_footprint(
+    importer: LibImporter, make_zip: MakeZip
+) -> None:
+    archive = make_zip(
+        {
+            "PART.kicad_sym": SYMBOL_LIB,
+            "variants.pretty/one_A.kicad_mod": footprint("A"),
+            "variants.pretty/two_PART.kicad_mod": footprint("PART"),
+            "variants.pretty/three_Z.kicad_mod": footprint("Z"),
+        }
+    )
+
+    assert importer.import_all(archive) == ("OK",)
+
+    pretty = importer.DEST_PATH / "Snapeda.pretty"
+    assert sorted(p.name for p in pretty.iterdir()) == [
+        "A.kicad_mod",
+        "PART.kicad_mod",
+        "Z.kicad_mod",
+    ]
+    assert '"Snapeda:PART"' in (importer.DEST_PATH / "Snapeda.kicad_sym").read_text()
+
+
+def test_references_first_footprint_in_archive_order_without_match(
+    importer: LibImporter, make_zip: MakeZip
+) -> None:
+    archive = make_zip(
+        {
+            "PART.kicad_sym": SYMBOL_LIB,
+            "variants.pretty/one_A.kicad_mod": footprint("A"),
+            "variants.pretty/two_B.kicad_mod": footprint("B"),
+        }
+    )
+
+    assert importer.import_all(archive) == ("OK",)
+
+    assert '"Snapeda:A"' in (importer.DEST_PATH / "Snapeda.kicad_sym").read_text()
+
+
+def test_all_imported_footprints_reference_the_model(
+    importer: LibImporter, make_zip: MakeZip
+) -> None:
+    archive = make_zip(
+        {
+            "PART.kicad_sym": SYMBOL_LIB,
+            "variants.pretty/one_A.kicad_mod": footprint("A"),
+            "variants.pretty/two_B.kicad_mod": footprint("B"),
+            "part.stp": "x",
+        }
+    )
+
+    assert importer.import_all(archive) == ("OK",)
+
+    for name in ("A", "B"):
+        content = (importer.DEST_PATH / "Snapeda.pretty" / f"{name}.kicad_mod").read_text()
+        assert '(model "${KICAD_3RD_PARTY}/Snapeda.3dshapes/part.stp"' in content
+
+
+def test_import_without_overwrite_skips_only_existing_variants(
+    importer: LibImporter, make_zip: MakeZip
+) -> None:
+    existing = importer.DEST_PATH / "Snapeda.pretty" / "A.kicad_mod"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("OLD")
+    archive = make_zip(
+        {
+            "PART.kicad_sym": SYMBOL_LIB,
+            "variants.pretty/one_A.kicad_mod": footprint("A"),
+            "variants.pretty/two_B.kicad_mod": footprint("B"),
+        }
+    )
+
+    assert importer.import_all(archive, overwrite_if_exists=False) == ("OK",)
+
+    assert existing.read_text() == "OLD"
+    assert sorted(p.name for p in existing.parent.iterdir()) == ["A.kicad_mod", "B.kicad_mod"]
+    assert importer.footprint_skipped
 
 
 def test_import_without_overwrite_keeps_existing_footprint(
@@ -273,7 +364,7 @@ def test_failed_symbol_verification_leaves_no_files(importer: LibImporter) -> No
     foreign.write_text("keep")
 
     saved = importer.save_to_library(
-        SymbolLib(), None, None, KiCadImport.REMOTE_TYPES.Snapeda, "PART"
+        SymbolLib(), [], None, KiCadImport.REMOTE_TYPES.Snapeda, "PART"
     )
 
     assert not saved

@@ -11,8 +11,10 @@ import shutil
 import sys
 import tempfile
 import zipfile
+from collections.abc import Sequence
 from enum import Enum
 from pathlib import Path
+from typing import TypedDict
 
 logger = logging.getLogger(__name__)
 
@@ -66,12 +68,41 @@ def find_in_zip(root: zipfile.Path, suffix: str) -> zipfile.Path | None:
     return None
 
 
+def find_all_in_zip(root: zipfile.Path, suffix: str) -> list[zipfile.Path]:
+    """
+    Search under `root` for every file whose name ends with `suffix`.
+
+    Returns the matches in archive order, so callers can rely on a deterministic
+    ordering (e.g. to pick a default footprint).
+    """
+    matches: list[zipfile.Path] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if not node.is_dir():
+            if node.name.endswith(suffix):
+                matches.append(node)
+            continue
+        # Reversed so pop() visits children in archive order.
+        stack.extend(reversed(list(node.iterdir())))
+    return matches
+
+
 class REMOTE_TYPES(Enum):
     Octopart = 0
     Samacsys = 1
     UltraLibrarian = 2
     Snapeda = 3
     Partial = 4  # For archives with incomplete data
+
+
+class ArchiveFiles(TypedDict):
+    """Locations of the parts of an archive that the importer works with."""
+
+    symbol: Path | zipfile.Path | None
+    footprint: Sequence[Path | zipfile.Path]
+    model: Path | zipfile.Path | None
+    dcm: Path | zipfile.Path | None
 
 
 class LibImporter:
@@ -119,9 +150,7 @@ class LibImporter:
             logger.debug(f"Cleaned name: {original_name} -> {name}")
         return name
 
-    def identify_remote_type(
-        self, zf: zipfile.ZipFile
-    ) -> tuple[REMOTE_TYPES, dict[str, Path | zipfile.Path | None]]:
+    def identify_remote_type(self, zf: zipfile.ZipFile) -> tuple[REMOTE_TYPES, ArchiveFiles]:
         """
         Identifies the source of the component library and locates key files
 
@@ -132,9 +161,9 @@ class LibImporter:
             Tuple with remote type and dictionary of paths to important files
         """
         root_path = zipfile.Path(zf)
-        files: dict[str, Path | zipfile.Path | None] = {
+        files: ArchiveFiles = {
             "symbol": None,
-            "footprint": None,
+            "footprint": [],
             "model": None,
             "dcm": None,
         }
@@ -169,7 +198,9 @@ class LibImporter:
             logger.info("Identified as Octopart format")
             files["symbol"] = find_in_zip(root_path, "device.lib")
             files["dcm"] = find_in_zip(root_path, "device.dcm")
-            files["footprint"] = footprint_pretty
+            files["footprint"] = (
+                find_all_in_zip(footprint_pretty, ".kicad_mod") if footprint_pretty else []
+            )
             files["model"] = model_path
             return REMOTE_TYPES.Octopart, files
 
@@ -179,7 +210,7 @@ class LibImporter:
             logger.info("Identified as Samacsys format")
             files["symbol"] = find_in_zip(kicad_dir, ".kicad_sym") or find_in_zip(kicad_dir, ".lib")
             files["dcm"] = find_in_zip(kicad_dir, ".dcm")
-            files["footprint"] = kicad_dir  # Footprints are stored in this directory
+            files["footprint"] = find_all_in_zip(kicad_dir, ".kicad_mod")
             files["model"] = model_path
             return REMOTE_TYPES.Samacsys, files
 
@@ -189,19 +220,18 @@ class LibImporter:
             logger.info("Identified as UltraLibrarian format")
             files["symbol"] = find_in_zip(kicad_dir, ".kicad_sym") or find_in_zip(kicad_dir, ".lib")
             files["dcm"] = find_in_zip(kicad_dir, ".dcm")
-            files["footprint"] = find_in_zip(kicad_dir, ".pretty")
+            files["footprint"] = find_all_in_zip(kicad_dir, ".kicad_mod")
             files["model"] = model_path
             return REMOTE_TYPES.UltraLibrarian, files
 
         # Default to Snapeda format if we have symbols and footprints
-        footprint_file = find_in_zip(root_path, ".kicad_mod")
         symbol_file = find_in_zip(root_path, ".kicad_sym") or find_in_zip(root_path, ".lib")
 
         if symbol_file:
             logger.info("Identified as Snapeda format")
             files["symbol"] = symbol_file
             files["dcm"] = find_in_zip(root_path, ".dcm")
-            files["footprint"] = footprint_file
+            files["footprint"] = find_all_in_zip(root_path, ".kicad_mod")
             files["model"] = model_path
             return REMOTE_TYPES.Snapeda, files
 
@@ -210,7 +240,7 @@ class LibImporter:
             logger.warning("Defaulting to Snapeda format")
             files["symbol"] = sym_path or lib_path
             files["dcm"] = dcm_path
-            files["footprint"] = footprint_file
+            files["footprint"] = find_all_in_zip(root_path, ".kicad_mod")
             files["model"] = model_path
             return REMOTE_TYPES.Snapeda, files
 
@@ -303,18 +333,13 @@ class LibImporter:
         """
         Extract and upgrade a footprint to a temporary location
 
+        The path must point at a single `.kicad_mod` file; archives that contain a
+        footprint library are expanded with `find_all_in_zip()` by the caller.
+
         Returns:
             Tuple of (temp_dir, footprint_file) with the file named after the cleaned
             footprint name from its content
         """
-        if footprint_path.is_dir():
-            kicad_mod = next(
-                (i for i in footprint_path.iterdir() if i.name.endswith(".kicad_mod")), None
-            )
-            if kicad_mod is None:
-                raise ValueError("No .kicad_mod file found in directory")
-            footprint_path = kicad_mod
-
         temp_dir, temp_file = self.extract_file_to_temp(footprint_path)
         try:
             if cli is not None and cli.exists():
@@ -366,6 +391,20 @@ class LibImporter:
         content = footprint_file.read_text(encoding="utf-8")
         updated_content = self.footprint_parser.update_or_add_model(content, model_path)
         footprint_file.write_text(updated_content, encoding="utf-8")
+
+    @staticmethod
+    def select_symbol_footprint(footprints: list[Path], symbol_name: str) -> Path:
+        """
+        Choose the footprint that the symbol should reference.
+
+        A footprint named exactly like the symbol (usually the manufacturer part
+        number) wins; otherwise the first footprint in archive order is used, so the
+        reference stays deterministic.
+        """
+        for footprint in footprints:
+            if footprint.stem == symbol_name:
+                return footprint
+        return footprints[0]
 
     def update_symbol_properties(
         self, symbol_lib: SymbolLib, footprint_name: str, remote_type: REMOTE_TYPES
@@ -444,7 +483,7 @@ class LibImporter:
     def save_to_library(
         self,
         symbol_lib: SymbolLib | None,
-        footprint_path: Path | None,
+        footprint_paths: Sequence[Path],
         model_path: Path | None,
         remote_type: REMOTE_TYPES,
         symbol_name: str,
@@ -506,7 +545,7 @@ class LibImporter:
                 model_name = model_path.name + ".gz" if compressed else model_path.name
                 model_file = self.DEST_PATH / f"{lib_name}.3dshapes" / model_name
 
-            if footprint_path:
+            for footprint_path in footprint_paths:
                 if model_file:
                     self.update_footprint_with_model(footprint_path, model_file.name, remote_type)
 
@@ -516,9 +555,11 @@ class LibImporter:
                     self.footprint_skipped = True
                 else:
                     self._prepare_target(footprint_file, backups)
-                    atomic_write(
-                        str(footprint_file), lambda tmp: shutil.copyfile(footprint_path, tmp)
-                    )
+
+                    def copy_footprint(tmp_path: str, src: Path = footprint_path) -> None:
+                        shutil.copyfile(src, tmp_path)
+
+                    atomic_write(str(footprint_file), copy_footprint)
                     success_items.append(f"saved footprint {footprint_file.stem}")
                     self.print(f"Saved footprint {footprint_file.stem}")
 
@@ -599,18 +640,22 @@ class LibImporter:
                     )
                     logger.info(f"Loaded symbol: {symbol_name}")
 
-                footprint_path = None
-                if files["footprint"]:
+                footprint_paths: list[Path] = []
+                for footprint_source in files["footprint"]:
                     try:
                         footprint_temp_dir, footprint_path = self.extract_footprint(
-                            files["footprint"]
+                            footprint_source
                         )
                     except Exception as e:
-                        logger.warning(f"Failed to extract footprint: {e}")
-                        self.print(f"Warning: Failed to extract footprint: {e}")
-                        failed.append("footprint")
+                        logger.warning(f"Failed to extract footprint {footprint_source.name}: {e}")
+                        self.print(
+                            f"Warning: Failed to extract footprint {footprint_source.name}: {e}"
+                        )
+                        if "footprint" not in failed:
+                            failed.append("footprint")
                     else:
                         temp_dirs.append(footprint_temp_dir)
+                        footprint_paths.append(footprint_path)
 
                 model_path = None
                 if files["model"]:
@@ -623,15 +668,16 @@ class LibImporter:
                     else:
                         temp_dirs.append(model_temp_dir)
 
-                if symbol_lib and footprint_path:
+                if symbol_lib and footprint_paths:
+                    reference = self.select_symbol_footprint(footprint_paths, symbol_name)
                     symbol_lib = self.update_symbol_properties(
-                        symbol_lib, footprint_path.stem, remote_type
+                        symbol_lib, reference.stem, remote_type
                     )
 
-                if symbol_lib or footprint_path or model_path:
+                if symbol_lib or footprint_paths or model_path:
                     success = self.save_to_library(
                         symbol_lib=symbol_lib,
-                        footprint_path=footprint_path,
+                        footprint_paths=footprint_paths,
                         model_path=model_path,
                         remote_type=remote_type,
                         symbol_name=symbol_name,
