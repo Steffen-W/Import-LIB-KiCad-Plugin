@@ -19,7 +19,7 @@ class impartGUI(wx.Dialog):
             self,
             parent,
             id=wx.ID_ANY,
-            title="impartGUI",
+            title="Import GUI",
             pos=wx.DefaultPosition,
             size=wx.Size(650, 650),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER | wx.BORDER_DEFAULT,

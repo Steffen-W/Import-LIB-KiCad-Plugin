@@ -119,7 +119,7 @@ class ActionImpartPlugin(pcbnew.ActionPlugin):
     """KiCad Action Plugin for library import using git submodules."""
 
     def defaults(self) -> None:
-        self.name = "impartGUI (fallback pcbnew)"
+        self.name = "Import GUI (fallback pcbnew)"
         self.category = "Import library files"
         self.description = (
             "Import library files from Octopart, Samacsys, Ultralibrarian, Snapeda and EasyEDA"

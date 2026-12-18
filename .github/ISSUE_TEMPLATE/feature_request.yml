@@ -1,5 +1,5 @@
 name: Feature Request
-description: Suggest a new feature or improvement for the impartGUI KiCad plugin
+description: Suggest a new feature or improvement for the Import GUI KiCad plugin
 labels: ["enhancement"]
 body:
   - type: textarea
