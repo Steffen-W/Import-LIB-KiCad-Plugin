@@ -85,6 +85,39 @@ def test_find_in_zip_returns_first_match_in_archive_order(tmp_path: Path) -> Non
         assert find_in_zip(root, ".wrl") is None
 
 
+@pytest.mark.parametrize("folder", ["KiCAD", "KiCADv6", "KiCADv7", "kicadv8", "export/KiCADv6"])
+def test_ultralibrarian_versioned_folder_is_recognised(
+    importer: LibImporter, make_zip: MakeZip, folder: str
+) -> None:
+    archive = make_zip(
+        {
+            "readme.txt": "",
+            f"{folder}/PART.kicad_sym": SYMBOL_LIB,
+            f"{folder}/footprints.pretty/foo.kicad_mod": footprint("bar"),
+        }
+    )
+
+    assert importer.import_all(archive) == ("OK",)
+
+    assert (importer.DEST_PATH / "UltraLibrarian.pretty" / "bar.kicad_mod").exists()
+    content = (importer.DEST_PATH / "UltraLibrarian.kicad_sym").read_text()
+    assert '"UltraLibrarian:bar"' in content
+    assert not (importer.DEST_PATH / "Snapeda.kicad_sym").exists()
+
+
+def test_samacsys_folder_is_not_taken_for_ultralibrarian(
+    importer: LibImporter, make_zip: MakeZip
+) -> None:
+    archive = make_zip(
+        {"KiCad/PART.kicad_sym": SYMBOL_LIB, "KiCad/foo.kicad_mod": footprint("bar")}
+    )
+
+    assert importer.import_all(archive) == ("OK",)
+
+    assert (importer.DEST_PATH / "Samacsys.kicad_sym").exists()
+    assert not (importer.DEST_PATH / "UltraLibrarian.kicad_sym").exists()
+
+
 def test_extract_file_to_temp_removes_temp_dir_on_failure(
     importer: LibImporter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
