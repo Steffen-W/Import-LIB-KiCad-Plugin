@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a problem with the impartGUI KiCad plugin
+description: Report a problem with the Import GUI KiCad plugin
 labels: ["bug"]
 body:
   - type: markdown
@@ -13,7 +13,7 @@ body:
     id: plugin_version
     attributes:
       label: Plugin Version
-      description: "Plugin and Content Manager → Installed → impart GUI for KiCad → version shown at the bottom of the description"
+      description: "Plugin and Content Manager → Installed → Import GUI for KiCad → version shown at the bottom of the description"
       placeholder: "e.g. 202x.xx.xx"
     validations:
       required: true
@@ -58,7 +58,7 @@ body:
       placeholder: |
         What I did:
         1. Open KiCad
-        2. Start impartGUI
+        2. Start Import GUI
         3. Tried to import a component from ...
 
         What happened:

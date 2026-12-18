@@ -30,7 +30,7 @@ You can also download the latest version [here](https://github.com/Steffen-W/Imp
 
 ## Use of the application
 
-The import window is accessible in the **PCB Editor** -> **Tools** -> **External Plugins** -> **impartGUI**
+The import window is accessible in the **PCB Editor** -> **Tools** -> **External Plugins** -> **Import GUI**
 
 <img width="648" height="649" alt="grafik" src="https://github.com/user-attachments/assets/b5c65f6f-7612-4883-9032-aaf6e16cc782" />
 
@@ -154,8 +154,8 @@ The **KiCad IPC API** is the modern and recommended way to run this plugin. It p
 
 **Plugin access with IPC API:**
 
-- **PCB Editor** -> **Tools** -> **External Plugins** -> **impartGUI (IPC API)**
-- **Schematic Editor** -> **Tools** -> **External Plugins** -> **impartGUI (IPC API)**
+- **PCB Editor** -> **Tools** -> **External Plugins** -> **Import GUI (IPC API)**
+- **Schematic Editor** -> **Tools** -> **External Plugins** -> **Import GUI (IPC API)**
 
 ## Fallback Solution (pcbnew)
 
